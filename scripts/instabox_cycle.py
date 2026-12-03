@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 API_URL = os.environ.get("INSTABOX_API_URL", "https://api.instabox.sh").rstrip("/")
 API_KEY = os.environ.get("INSTABOX_API_KEY", "").strip()
 MACHINE_ID = os.environ.get("INSTABOX_MACHINE_ID", "m_agrd3cme5y37b4k37uvi2rooeu").strip()
-RUN_MINUTES = int(os.environ.get("RUN_MINUTES", "390"))      # 6h 30m target (auto-capped below maxRunMinutes)
-PAUSE_MINUTES = int(os.environ.get("PAUSE_MINUTES", "15"))   # 15m pause
+RUN_MINUTES = int(os.environ.get("RUN_MINUTES", "390"))
+PAUSE_MINUTES = int(os.environ.get("PAUSE_MINUTES", "15"))
 SAFETY_MARGIN_MIN = int(os.environ.get("SAFETY_MARGIN_MIN", "10"))
 ACTION = os.environ.get("CYCLE_ACTION", "auto").strip().lower()
 
@@ -80,11 +80,11 @@ def wait_operation(op, max_wait=180):
     while op.get("state") not in ("succeeded", "failed"):
         left = int(deadline - time.monotonic())
         if left <= 0:
-            raise RuntimeError(f"Operation {op.get(id)} timed out in state {op.get(state)}")
+            raise RuntimeError(f"Operation {op.get('id')} timed out in state {op.get('state')}")
         poll = max(1, min(25, left))
-        op = api("GET", f"/v1/operations/{urllib.parse.quote(op[id])}?wait={poll}s", timeout=poll + 15)
+        op = api("GET", f"/v1/operations/{urllib.parse.quote(op['id'])}?wait={poll}s", timeout=poll + 15)
     if op.get("state") == "failed":
-        raise RuntimeError(f"Operation {op.get(id)} failed: {op.get(error)}")
+        raise RuntimeError(f"Operation {op.get('id')} failed: {op.get('error')}")
     return op
 
 
@@ -120,7 +120,7 @@ def main():
     m = get_machine()
     state = (m.get("state") or "").lower()
     if state in TRANSITION_STATES and m.get("operationId"):
-        print(f"Waiting for in-progress operation {m[operationId]} (state={state})...")
+        print(f"Waiting for in-progress operation {m['operationId']} (state={state})...")
         wait_operation({"id": m["operationId"], "state": "running"})
         m = get_machine()
         state = (m.get("state") or "").lower()
@@ -132,11 +132,13 @@ def main():
     cooldown_until = parse_iso(m.get("cooldownUntil", ""))
     target_run_min, max_run = effective_run_minutes(m)
 
+    run_started_str = m.get("runStartedAt") or "-"
+    paused_at_str = meta.get("cycle_paused_at") or "-"
+    cooldown_str = m.get("cooldownUntil") or "-"
     print(
-        f"[{fmt_iso(now)}] machine={m.get(id)} name={m.get(name)} state={state} "
+        f"[{fmt_iso(now)}] machine={m.get('id')} name={m.get('name')} state={state} "
         f"maxRunMinutes={max_run} targetRun={target_run_min}m "
-        f"runStartedAt={m.get(runStartedAt) or -} pausedAt={meta.get(cycle_paused_at) or -} "
-        f"cooldownUntil={m.get(cooldownUntil) or -}"
+        f"runStartedAt={run_started_str} pausedAt={paused_at_str} cooldownUntil={cooldown_str}"
     )
 
     if ACTION == "status":
