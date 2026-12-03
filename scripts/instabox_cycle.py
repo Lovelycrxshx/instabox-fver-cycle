@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cycle an Instabox sandbox: run ~6h30m, pause 15m, then resume."""
+"""Cycle an Instabox sandbox before maxRunMinutes, pause, then resume."""
 
 import base64
 import json
@@ -14,8 +14,9 @@ from datetime import datetime, timezone
 API_URL = os.environ.get("INSTABOX_API_URL", "https://api.instabox.sh").rstrip("/")
 API_KEY = os.environ.get("INSTABOX_API_KEY", "").strip()
 MACHINE_ID = os.environ.get("INSTABOX_MACHINE_ID", "m_agrd3cme5y37b4k37uvi2rooeu").strip()
-RUN_MINUTES = int(os.environ.get("RUN_MINUTES", "390"))
-PAUSE_MINUTES = int(os.environ.get("PAUSE_MINUTES", "15"))
+RUN_MINUTES = int(os.environ.get("RUN_MINUTES", "390"))      # 6h 30m target (auto-capped below maxRunMinutes)
+PAUSE_MINUTES = int(os.environ.get("PAUSE_MINUTES", "15"))   # 15m pause
+SAFETY_MARGIN_MIN = int(os.environ.get("SAFETY_MARGIN_MIN", "10"))
 ACTION = os.environ.get("CYCLE_ACTION", "auto").strip().lower()
 
 TRANSITION_STATES = {"creating", "starting", "stopping", "suspending", "resuming"}
@@ -53,7 +54,7 @@ def idempotency_key():
 def api(method, path, body=None, idempotent=False, timeout=30):
     headers = {
         "Accept": "application/json",
-        "User-Agent": "instabox-cycle/1.0",
+        "User-Agent": "instabox-cycle/1.1",
         "X-API-Key": API_KEY,
     }
     data = None
@@ -100,6 +101,14 @@ def get_machine():
     return api("GET", f"/v1/machines/{urllib.parse.quote(MACHINE_ID)}")
 
 
+def effective_run_minutes(machine):
+    max_run = machine.get("maxRunMinutes")
+    if isinstance(max_run, int) and max_run > 0:
+        cap = max(15, max_run - SAFETY_MARGIN_MIN)
+        return min(RUN_MINUTES, cap), max_run
+    return RUN_MINUTES, max_run
+
+
 def main():
     if not API_KEY:
         print("ERROR: INSTABOX_API_KEY is not set", file=sys.stderr)
@@ -118,11 +127,16 @@ def main():
 
     meta = m.get("metadata") or {}
     now = now_utc()
-    started_at = parse_iso(meta.get("cycle_started_at", ""))
+    run_started = parse_iso(m.get("runStartedAt", "")) or parse_iso(meta.get("cycle_started_at", ""))
     paused_at = parse_iso(meta.get("cycle_paused_at", ""))
+    cooldown_until = parse_iso(m.get("cooldownUntil", ""))
+    target_run_min, max_run = effective_run_minutes(m)
+
     print(
         f"[{fmt_iso(now)}] machine={m.get(id)} name={m.get(name)} state={state} "
-        f"started_at={meta.get(cycle_started_at) or -} paused_at={meta.get(cycle_paused_at) or -}"
+        f"maxRunMinutes={max_run} targetRun={target_run_min}m "
+        f"runStartedAt={m.get(runStartedAt) or -} pausedAt={meta.get(cycle_paused_at) or -} "
+        f"cooldownUntil={m.get(cooldownUntil) or -}"
     )
 
     if ACTION == "status":
@@ -154,13 +168,12 @@ def main():
         return 0
 
     if state == "running":
-        if started_at is None:
-            started_at = parse_iso(m.get("updatedAt", "")) or now
-            set_cycle_metadata(m, started_at=fmt_iso(started_at), paused_at="")
-            print(f"Initialized cycle_started_at={fmt_iso(started_at)}")
-        elapsed_min = (now - started_at).total_seconds() / 60.0
-        print(f"Running for {elapsed_min:.1f}m / {RUN_MINUTES}m")
-        if elapsed_min >= RUN_MINUTES:
+        if run_started is None:
+            run_started = parse_iso(m.get("updatedAt", "")) or now
+            set_cycle_metadata(m, started_at=fmt_iso(run_started), paused_at="")
+        elapsed_min = (now - run_started).total_seconds() / 60.0
+        print(f"Running for {elapsed_min:.1f}m / {target_run_min}m")
+        if elapsed_min >= target_run_min:
             print("Reached run target; suspending for pause window...")
             op = api("POST", f"/v1/machines/{urllib.parse.quote(MACHINE_ID)}/suspend", {}, idempotent=True)
             wait_operation(op)
@@ -169,6 +182,11 @@ def main():
         return 0
 
     if state in ("suspended", "paused"):
+        if cooldown_until is not None and now < cooldown_until:
+            rem_min = (cooldown_until - now).total_seconds() / 60.0
+            print(f"In platform cooldown for {rem_min:.1f}m more (until {fmt_iso(cooldown_until)}).")
+            return 0
+
         if paused_at is not None:
             paused_min = (now - paused_at).total_seconds() / 60.0
             print(f"Paused for {paused_min:.1f}m / {PAUSE_MINUTES}m")
@@ -180,7 +198,7 @@ def main():
                 print(f"Resumed at {fmt_iso(now)}.")
             return 0
 
-        print("Machine was paused externally (idle/max-run); attempting wake...")
+        print("Machine was paused externally; attempting wake...")
         try:
             api("POST", f"/v1/machines/{urllib.parse.quote(MACHINE_ID)}/wake", {}, timeout=75)
             set_cycle_metadata(m, started_at=fmt_iso(now), paused_at="")
