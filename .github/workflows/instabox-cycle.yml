@@ -1,18 +1,16 @@
-name: Instabox 6h30m / 15m Cycle
+name: Instabox Control
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       action:
         description: Action to perform
         required: true
-        default: auto
+        default: status
         type: choice
         options:
-          - auto
           - status
+          - wake
           - suspend
           - resume
 
@@ -21,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cycle:
+  control:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -29,11 +27,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run Instabox cycle check
+      - name: Run Instabox control action
         env:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: m_agrd3cme5y37b4k37uvi2rooeu
-          RUN_MINUTES: "390"
-          PAUSE_MINUTES: "15"
-          CYCLE_ACTION: ${{ github.event.inputs.action || 'auto' }}
+          CYCLE_ACTION: ${{ github.event.inputs.action || 'status' }}
         run: python3 scripts/instabox_cycle.py
